@@ -16,13 +16,14 @@ const script = async (f) => `<script>${(await read(f)).replace(/<\/(script)/gi, 
 
 const head = `<meta name="claude:viewport-fit-sides" content="cover">
 <title>Sport Stat</title>
+<meta name="claude:search" content="Sports stats and predictions for the NBA, NFL and Premier League. Browse upcoming games with win chances, team power rankings, player projections and a matchup tool for any two teams or players, each with a plain explanation of why. A scoreboard-style sports dashboard with live scores and a refresh button.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@500;600;700&display=swap">
 <style>${await read('styles.css')}</style>`;
 const body = `<div class="wrap" id="app"></div>
 ${(await Promise.all(['data/nba.js', 'data/nfl.js', 'data/epl.js', 'fetcher.js', 'model.js', 'app.js'].map(script))).join('\n')}`;
 const html = fragment
   ? `${head}\n${body}\n`
-  : `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n${head}\n</head>\n<body>\n${body}\n</body>\n</html>\n`;
+  : `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n${head}\n</head>\n<body>\n${body}\n</body>\n</html>\n`;
 await mkdir(dirname(out), { recursive: true });
 await writeFile(out, html);
 console.log(`wrote ${out} (${(html.length / 1e6).toFixed(2)} MB)`);
