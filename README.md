@@ -9,6 +9,16 @@ Stats and explained predictions for the **NBA, NFL and Premier League**, built o
 
 Every prediction comes with a "Why" section showing which factors moved it and by how much.
 
+## Live updates
+
+The **Refresh** button at the top pulls the latest results, schedule, player stats and game logs for the league you're viewing, straight from ESPN in your browser (about 3 seconds per league). The app also:
+
+- refreshes a league by itself when you open it and its data is more than 30 minutes old;
+- shows games in progress under **Live now** and updates their scores every minute while a game is on;
+- recalculates rankings and predictions as soon as new results arrive.
+
+This needs a normal web page, such as GitHub Pages or `index.html` opened from your computer. Pages shown inside Claude can't connect to outside sites, so there the app says live updates are off and keeps the data it was built with.
+
 ## Run it
 
 Open `index.html` in a browser. Nothing to install.
@@ -19,13 +29,13 @@ To get one self-contained file you can share or host anywhere:
 npm run build        # writes dist/sportstat.html
 ```
 
-## Refresh the data
+## Refresh the built-in data
 
 ```
 npm run data         # needs Node 22+, downloads the latest from ESPN's public feeds
 ```
 
-This rewrites `data/nba.js`, `data/nfl.js` and `data/epl.js` with the two previous seasons plus the current one. No API key is needed.
+This rewrites `data/nba.js`, `data/nfl.js` and `data/epl.js` with the two previous seasons plus the current one. No API key is needed. It's the starting point the app loads before any live refresh; the download code in `fetcher.js` is shared with the Refresh button.
 
 ## How the predictions work
 

@@ -95,6 +95,9 @@
     }
 
     const model = { data, cfg, info, state, slope, hfa, avgPts, current, sd: 12, totalSd: 18 };
+    // Scheduled games still to be played. A game that started hours ago and is not in the
+    // results yet only means the data is out of date, so it is left out.
+    const pending = () => data.upcoming.filter((g) => Date.parse(g[1]) > Date.now() - 4 * 3600 * 1000);
 
     // A team's history as it stood before a given date (for honest back-testing).
     function view(id, asOf) {
@@ -267,7 +270,7 @@
       const recStr = (r) => (cfg.soccer ? `${r.w}-${r.d}-${r.l}` : `${r.w}-${r.l}`);
       const home = season.filter((g) => g.home && !g.neutral), away = season.filter((g) => !g.home && !g.neutral);
       const split = venueSplit(t.games);
-      const next = data.upcoming.filter((g) => g[2] === id || g[3] === id).slice(0, 5).map((g) => {
+      const next = pending().filter((g) => g[2] === id || g[3] === id).slice(0, 5).map((g) => {
         const p = predict(g[2], g[3], { neutral: g[4] });
         const isHome = g[2] === id;
         return { id: g[0], date: g[1], opp: info.get(isHome ? g[3] : g[2]), isHome, neutral: g[4], venue: g[5], pWin: isHome ? p.pHome : p.pAway, pDraw: p.pDraw, pred: p };
@@ -285,7 +288,7 @@
     };
 
     model.upcoming = function (limit = 16) {
-      return data.upcoming.slice(0, limit).map((g) => ({ id: g[0], date: g[1], venue: g[5], pred: predict(g[2], g[3], { neutral: g[4] }) }));
+      return pending().slice(0, limit).map((g) => ({ id: g[0], date: g[1], venue: g[5], pred: predict(g[2], g[3], { neutral: g[4] }) }));
     };
 
     // ---------- players ----------
@@ -423,7 +426,7 @@
     };
 
     model.nextGame = function (teamId) {
-      const g = data.upcoming.find((x) => x[2] === teamId || x[3] === teamId);
+      const g = pending().find((x) => x[2] === teamId || x[3] === teamId);
       if (!g) return null;
       const isHome = g[2] === teamId;
       return { date: g[1], oppId: isHome ? g[3] : g[2], venue: g[4] ? 'neutral' : isHome ? 'home' : 'away' };

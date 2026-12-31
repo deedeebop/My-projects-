@@ -7,6 +7,7 @@
   const LEAGUES = ['nba', 'nfl', 'epl'].filter((k) => DATA[k]);
   const app = document.getElementById('app');
 
+  const Fetcher = globalThis.SportFetcher;
   const models = {};
   const M = () => (models[state.league] ||= buildModel(DATA[state.league]));
   const D = () => DATA[state.league];
@@ -104,20 +105,120 @@
       <p>It uses results only. It does not know about injuries, trades, rest days or suspensions, so treat it as a starting point, not a certainty.</p></details>`;
   }
 
+  // ---------- live updates ----------
+  // The Refresh button re-downloads the current season from ESPN in the browser.
+  // Live scores are polled every minute while a game is on or about to start.
+  const STALE_MS = 30 * 60 * 1000, POLL_MS = 60 * 1000;
+  const live = { busy: {}, msg: {}, tried: {}, blocked: false, errors: 0 };
+  const inClaude = () => typeof window.claude !== 'undefined' || /claude/i.test(location.hostname);
+  const clock = (iso) => new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+  function setData(key, data, { rebuild = true } = {}) {
+    DATA[key] = data;
+    if (rebuild) { delete models[key]; delete projCache[key]; }
+  }
+
+  function refreshBar() {
+    const key = state.league, busy = live.busy[key];
+    const n = (D().live || []).length;
+    let text;
+    if (live.blocked) text = inClaude()
+      ? 'Live updates are off in this preview because it can’t connect to outside sites. Open the website version for live data.'
+      : 'Can’t reach ESPN right now. Check your connection and try again.';
+    else text = live.msg[key] || `Updated ${clock(D().fetchedAt)}`;
+    return `<button class="btn refresh-btn" data-refresh="1"${busy ? ' disabled aria-busy="true"' : ''}><span class="spin" aria-hidden="true"></span>${busy ? 'Updating' : 'Refresh'}</button>
+      <span class="refresh-text${live.blocked ? ' warn' : ''}" role="status">${n ? `<span class="pill">Live</span> ${n} game${n > 1 ? 's' : ''} on · ` : ''}${esc(text)}</span>`;
+  }
+  function paintBar() { const el = document.getElementById('refreshbar'); if (el) el.innerHTML = refreshBar(); }
+
+  async function refreshLeague(key, { auto = false } = {}) {
+    if (!Fetcher || live.busy[key] || (auto && live.blocked)) return;
+    live.busy[key] = true; live.tried[key] = true; live.msg[key] = 'Updating scores and schedule…'; paintBar();
+    try {
+      await Fetcher.refresh(key, DATA[key], {
+        onStep(phase, data, info) {
+          if (phase === 'logs-progress') { live.msg[key] = `Updating player game logs ${info.done} of ${info.total}…`; if (key === state.league) paintBar(); return; }
+          setData(key, data);
+          live.msg[key] = phase === 'games' ? 'Updating player stats…' : phase === 'players' ? 'Updating player game logs…' : '';
+          if (key === state.league) render();
+        },
+      });
+      live.blocked = false; live.errors = 0; delete live.msg[key];
+    } catch (err) {
+      if (err instanceof Fetcher.Unreachable) live.blocked = true;
+      else live.msg[key] = 'Some data could not be updated. Tap Refresh to try again.';
+      console.warn('Refresh failed:', err.message);
+    } finally {
+      live.busy[key] = false;
+      if (key === state.league) render();
+    }
+  }
+
+  function autoRefresh() {
+    const key = state.league;
+    if (!live.tried[key] && Date.now() - Date.parse(D().fetchedAt) > STALE_MS) refreshLeague(key, { auto: true });
+  }
+
+  // Fold the scoreboard into the data: new live scores, and games that just finished.
+  function mergeScores(key, s) {
+    const d = DATA[key], byId = (rows) => new Set(rows.map((r) => r[0]));
+    const known = byId(d.games), finished = s.finished.filter((r) => !known.has(r[0]));
+    const gone = new Set([...byId(finished), ...byId(s.live)]);
+    const liveNow = new Map((d.live || []).filter((r) => !byId(finished).has(r[0])).map((r) => [r[0], r]));
+    for (const r of s.live) liveNow.set(r[0], r);
+    // A game ESPN no longer lists as live and did not report as finished is dropped from the live list.
+    const onBoard = byId([...s.live, ...s.finished, ...s.upcoming]);
+    for (const id of [...liveNow.keys()]) if (!s.live.some((r) => r[0] === id) && onBoard.has(id)) liveNow.delete(id);
+    const next = {
+      ...d,
+      games: finished.length ? d.games.concat(finished).sort((a, b) => (a[1] < b[1] ? -1 : 1)) : d.games,
+      upcoming: d.upcoming.filter((r) => !gone.has(r[0])),
+      live: [...liveNow.values()].sort((a, b) => (a[1] < b[1] ? -1 : 1)),
+    };
+    setData(key, next, { rebuild: finished.length > 0 });
+    return finished.length > 0 || JSON.stringify(next.live) !== JSON.stringify(d.live || []);
+  }
+
+  async function pollLive() {
+    const key = state.league, d = D();
+    const soon = d.upcoming.some((g) => { const t = Date.parse(g[1]) - Date.now(); return t < 20 * 60 * 1000 && t > -4 * 3600 * 1000; });
+    if (!Fetcher || live.blocked || live.busy[key] || document.hidden || !((d.live || []).length || soon)) return;
+    try {
+      const changed = mergeScores(key, await Fetcher.liveScores(key, d.seasons[d.seasons.length - 1]));
+      if (changed && key === state.league) { if (['games', 'team'].includes(state.view)) render(); else paintBar(); }
+    } catch (err) {
+      if (err instanceof Fetcher.Unreachable) { live.blocked = true; paintBar(); }
+    }
+  }
+
+  function liveCard(r) {
+    const [, , hId, aId, neutral, hs, as, detail] = r;
+    const m = M(), h = m.info.get(hId), a = m.info.get(aId);
+    if (!h || !a) return '';
+    const p = m.predict(hId, aId, { neutral: !!neutral });
+    const fav = p.pHome >= p.pAway ? p.home : p.away;
+    return `<button class="game is-live" data-lab-teams="${hId},${aId},${neutral ? 1 : 0}">
+      <span class="small"><span class="pill">Live</span> <b>${esc(detail)}</b></span>
+      <span class="teams"><span class="side">${chip(h)} <span class="nm">${esc(h.short)}</span></span><span class="score num">${hs == null ? '–' : `${hs} – ${as}`}</span><span class="side"><span class="nm">${esc(a.short)}</span> ${chip(a)}</span></span>
+      <span class="small muted">Pre-game pick: ${esc(fav.short)} (${pct(Math.max(p.pHome, p.pAway))})</span></button>`;
+  }
+
   // ---------- views ----------
   function viewGames() {
     const games = M().upcoming(18);
-    if (!games.length) return `<div class="panel"><p>No upcoming games in the data. Refresh the data to pull the latest schedule.</p></div>`;
+    const liveRows = (D().live || []).map(liveCard).join('');
+    const liveBlock = liveRows ? `<div class="row"><h2>Live now</h2><span class="muted">Scores update every minute</span></div><div class="cards">${liveRows}</div>` : '';
+    if (!games.length) return `<div class="stack">${liveBlock}<div class="panel"><p>No upcoming games in the data. Tap Refresh to pull the latest schedule.</p></div></div>`;
     const cards = games.map(({ date, pred: p }) => {
       const soccer = M().cfg.soccer;
       const fav = p.pHome >= p.pAway ? p.home : p.away;
       return `<button class="game" data-lab-teams="${p.home.id},${p.away.id},${p.neutral ? 1 : 0}">
         <span class="muted small">${esc(when(date))}</span>
-        <span class="teams"><span class="side">${chip(p.home)} ${esc(p.home.short)}</span><span class="score num">${soccer ? `${fmt(p.homeScore)} – ${fmt(p.awayScore)}` : `${Math.round(p.homeScore)} – ${Math.round(p.awayScore)}`}</span><span class="side">${esc(p.away.short)} ${chip(p.away)}</span></span>
+        <span class="teams"><span class="side">${chip(p.home)} <span class="nm">${esc(p.home.short)}</span></span><span class="score num">${soccer ? `${fmt(p.homeScore)} – ${fmt(p.awayScore)}` : `${Math.round(p.homeScore)} – ${Math.round(p.awayScore)}`}</span><span class="side"><span class="nm">${esc(p.away.short)}</span> ${chip(p.away)}</span></span>
         ${probBar(p)}
         <span class="small"><b>Pick: ${esc(fav.short)}</b> <span class="muted">· tap for the full breakdown</span></span></button>`;
     }).join('');
-    return `<div class="stack"><div class="row"><h2>Upcoming games</h2><span class="muted">Home team on the left</span></div><div class="cards">${cards}</div><div class="panel">${trackRecord()}</div></div>`;
+    return `<div class="stack">${liveBlock}<div class="row"><h2>Upcoming games</h2><span class="muted">Home team on the left</span></div><div class="cards">${cards}</div><div class="panel">${trackRecord()}</div></div>`;
   }
 
   function viewTeams() {
@@ -298,7 +399,8 @@
         </div>
         ${predictionHTML(p)}</div><div class="panel">${trackRecord()}</div></div>`;
     }
-    const a = D().players.find((x) => x.id === L.a), b = D().players.find((x) => x.id === L.b);
+    let a = D().players.find((x) => x.id === L.a), b = D().players.find((x) => x.id === L.b);
+    if (!a || !b) { const top = allProjections(); a = a || top.find((r) => r.p !== b).p; b = b || top.find((r) => r.p !== a).p; L.a = a.id; L.b = b.id; }
     const same = a.teamId === b.teamId;
     const ctxA = same ? { venue: 'neutral' } : { oppId: b.teamId, venue: L.venue === 'a' ? 'home' : L.venue === 'b' ? 'away' : 'neutral' };
     const ctxB = same ? { venue: 'neutral' } : { oppId: a.teamId, venue: L.venue === 'b' ? 'home' : L.venue === 'a' ? 'away' : 'neutral' };
@@ -392,20 +494,22 @@
     const focusId = document.activeElement?.id, caret = document.activeElement?.selectionStart;
     app.innerHTML = `
       <header class="top"><div class="brand">Sport<span>Stat</span></div>
-        <div class="seg" role="group" aria-label="League">${LEAGUES.map((k) => `<button data-league="${k}" aria-pressed="${k === state.league}">${esc(DATA[k].league === 'epl' ? 'Premier League' : DATA[k].name)}</button>`).join('')}</div></header>
+        <div class="seg" role="group" aria-label="League">${LEAGUES.map((k) => `<button data-league="${k}" aria-pressed="${k === state.league}">${esc(DATA[k].league === 'epl' ? 'Premier League' : DATA[k].name)}</button>`).join('')}</div>
+        ${Fetcher ? `<div class="refreshbar" id="refreshbar">${refreshBar()}</div>` : ''}</header>
       <nav class="tabs" aria-label="Sections">${[['games', 'Games'], ['teams', 'Teams'], ['players', 'Players'], ['lab', 'Matchup lab']].map(([k, l]) => `<button data-go="${k}"${k === tab ? ' aria-current="page"' : ''}>${l}</button>`).join('')}</nav>
       <main>${views[state.view]()}</main>
-      <footer>Real results and player stats from ${esc(D().source)}, covering ${esc(D().seasonLabels[D().seasons[0]])} to ${esc(D().seasonLabels[M().current])}. Last updated ${esc(day(D().fetchedAt))}. Predictions are estimates from past results, for information only.</footer>`;
+      <footer>Real results and player stats from ${esc(D().source)}, covering ${esc(D().seasonLabels[D().seasons[0]])} to ${esc(D().seasonLabels[M().current])}. Last updated ${esc(clock(D().fetchedAt))}. Predictions are estimates from past results, for information only.</footer>`;
     drawCharts();
     if (focusId) { const el = document.getElementById(focusId); if (el) { el.focus(); if (caret != null && el.setSelectionRange) try { el.setSelectionRange(caret, caret); } catch { /* not a text field */ } } }
   }
 
   app.addEventListener('click', (ev) => {
-    const el = ev.target.closest('[data-go],[data-league],[data-lab-teams],[data-lab-player],[data-lab-mode],[data-lab-act],[data-more],[data-reset-ctx]');
+    const el = ev.target.closest('[data-refresh],[data-go],[data-league],[data-lab-teams],[data-lab-player],[data-lab-mode],[data-lab-act],[data-more],[data-reset-ctx]');
     if (!el) return;
     const d = el.dataset;
+    if (d.refresh) { live.blocked = false; return refreshLeague(state.league); }
     if (d.go) { state.shown = 60; return go(d.go); }
-    if (d.league) { state.league = d.league; state.shown = 60; const keep = ['team', 'player'].includes(state.view) ? state.view + 's' : state.view; return go(keep); }
+    if (d.league) { state.league = d.league; state.shown = 60; const keep = ['team', 'player'].includes(state.view) ? state.view + 's' : state.view; go(keep); return autoRefresh(); }
     const L = labState();
     if (d.labTeams) { const [h, a, n] = d.labTeams.split(','); Object.assign(L, { mode: 'teams', home: h, away: a, neutral: n === '1' }); return go('lab'); }
     if (d.labPlayer) { L.mode = 'players'; L.a = d.labPlayer; if (L.b === L.a) L.b = allProjections().find((r) => r.p.id !== L.a).p.id; return go('lab'); }
@@ -434,9 +538,12 @@
   }
   app.addEventListener('change', (ev) => { if (ev.target.id !== 'pq') onInput(ev); });
   app.addEventListener('input', (ev) => { if (ev.target.id === 'pq') onInput(ev); });
-  window.addEventListener('hashchange', () => { parseHash(); render(); });
+  window.addEventListener('hashchange', () => { parseHash(); render(); autoRefresh(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { autoRefresh(); pollLive(); } });
+  setInterval(pollLive, POLL_MS);
   let rt; window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(drawCharts, 150); });
 
   parseHash();
   render();
+  autoRefresh();
 })();

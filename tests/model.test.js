@@ -62,3 +62,12 @@ for (const k of ['nba', 'nfl', 'epl']) {
     for (const r of c.rows) assert.ok(Math.abs(r.pA - 0.5) < 1e-6);
   });
 }
+
+test('games that started hours ago are not listed as upcoming', () => {
+  const data = globalThis.SPORTSTAT_DATA.nba;
+  const [h, a] = [data.teams[0].id, data.teams[1].id];
+  const old = new Date(Date.now() - 6 * 3600 * 1000).toISOString(), soon = new Date(Date.now() + 3600 * 1000).toISOString();
+  const m = buildModel({ ...data, upcoming: [['x-old', old, h, a, 0, ''], ['x-soon', soon, h, a, 0, '']] });
+  assert.deepEqual(m.upcoming().map((g) => g.id), ['x-soon']);
+  assert.equal(m.nextGame(h).date, soon);
+});

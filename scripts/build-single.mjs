@@ -19,7 +19,7 @@ const head = `<meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@500;600;700&display=swap">
 <style>${await read('styles.css')}</style>`;
 const body = `<div class="wrap" id="app"></div>
-${(await Promise.all(['data/nba.js', 'data/nfl.js', 'data/epl.js', 'model.js', 'app.js'].map(script))).join('\n')}`;
+${(await Promise.all(['data/nba.js', 'data/nfl.js', 'data/epl.js', 'fetcher.js', 'model.js', 'app.js'].map(script))).join('\n')}`;
 const html = fragment
   ? `${head}\n${body}\n`
   : `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n${head}\n</head>\n<body>\n${body}\n</body>\n</html>\n`;
